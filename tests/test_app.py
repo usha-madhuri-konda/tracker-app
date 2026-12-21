@@ -101,3 +101,72 @@ def test_database_uri_falls_back_to_sqlite(monkeypatch):
     for name in ("POSTGRES_HOST", "POSTGRES_DB", "POSTGRES_PASSWORD"):
         monkeypatch.delenv(name, raising=False)
     assert build_database_uri() == "sqlite:///tracker.db"
+
+
+def scrape(client):
+    response = client.get("/metrics")
+    assert response.status_code == 200
+    return response.get_data(as_text=True)
+
+
+def metric_value(client, name, **labels):
+    from prometheus_client.parser import text_string_to_metric_families
+
+    for family in text_string_to_metric_families(scrape(client)):
+        for sample in family.samples:
+            if sample.name == name and sample.labels == labels:
+                return sample.value
+    return 0.0
+
+
+def test_metrics_need_no_login(client):
+    response = client.get("/metrics")
+    assert response.status_code == 200
+    assert response.content_type.startswith("text/plain")
+    assert "http_requests_total" in response.get_data(as_text=True)
+
+
+def test_requests_are_counted_by_route_and_status(client):
+    labels = {"method": "GET", "route": "/entries", "status": "401"}
+    before = metric_value(client, "http_requests_total", **labels)
+    client.get("/entries")
+    assert metric_value(client, "http_requests_total", **labels) == before + 1
+
+
+def test_latency_is_recorded(client):
+    labels = {"method": "GET", "route": "/entries"}
+    before = metric_value(client, "http_request_duration_seconds_count", **labels)
+    client.get("/entries")
+    after = metric_value(client, "http_request_duration_seconds_count", **labels)
+    assert after == before + 1
+
+
+def test_labels_use_the_route_not_the_raw_path(client):
+    sign_up_and_log_in(client, "alice")
+    entry_id = client.post("/entries", json={"topic": "Docker"}).get_json()["id"]
+    client.get(f"/entries/{entry_id}")
+    body = scrape(client)
+    assert 'route="/entries/<int:entry_id>"' in body
+    assert f'route="/entries/{entry_id}"' not in body
+
+
+def test_unknown_paths_share_one_label(client):
+    client.get("/no-such-page-one")
+    client.get("/no-such-page-two")
+    body = scrape(client)
+    assert 'route="unmatched"' in body
+    assert "no-such-page" not in body
+
+
+def test_unusual_methods_share_one_label(client):
+    client.open("/entries", method="BREW")
+    body = scrape(client)
+    assert 'method="OTHER"' in body
+    assert "BREW" not in body
+
+
+def test_probe_and_scrape_requests_are_not_counted(client):
+    client.get("/healthz")
+    body = scrape(client)
+    assert 'route="/healthz"' not in body
+    assert 'route="/metrics"' not in body
