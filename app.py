@@ -13,6 +13,7 @@ from sqlalchemy.engine import URL
 from sqlalchemy.exc import IntegrityError
 
 from models import JobSwitchStage, LearningEntry, User, db
+from metrics import init_metrics
 
 app = Flask(__name__)
 
@@ -63,6 +64,10 @@ db.init_app(app)
 
 with app.app_context():
     db.create_all()
+
+# ---------- Metrics ----------
+
+init_metrics(app)
 
 # ---------- Login handling ----------
 
